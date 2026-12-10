@@ -91,6 +91,7 @@ The operator uses a **per-organization, per-category** rate limit registry (`Org
 - **Stall check on `GetClient`**: Before returning a client to a reconciler, the factory checks the registry. If the remaining quota for any monitored REST category is below its configured threshold, a `RateLimitedError` is returned and the reconciliation is requeued until after the reset time (plus a configurable grace period). GraphQL quota is checked separately before GraphQL requests and does not block REST-only reconciliations.
 - **Staleness recovery**: If registry data for an org is older than the configured staleness threshold, the factory refreshes it via a single `GET /rate_limit` call (which is free and not counted against quota). The GraphQL category is checked independently for staleness and uses the same refresh.
 - **Per-category monitoring**: Four categories are tracked — `core` (all general REST calls), `graphql`, `search`, and `code_search`. `core` and `graphql` have non-zero stall thresholds by default; `search` and `code_search` are tracked and will emit a runtime warning if traffic is observed without a configured threshold.
+- **Per-installation limiter state**: The HTTP primary limiter shares its state per GitHub App installation (installation ID), because GitHub allocates the primary quota bucket per installation. An installation that exhausts its quota does not block other organizations, even when they use the same GitHub App.
 - **Priority queue**: Ensures new resources reconcile first when quota is available.
 
 ### Configuration
@@ -163,7 +164,7 @@ The operator implements safe deletion semantics to prevent accidental data loss:
 The `GitHubCachingClientFactory` maintains a per-process cache of authenticated GitHub clients:
 
 - Each replica holds its own cache
-- Clients are cached per GitHub App installation
+- Clients are cached per organization (cache key); primary rate-limit state is shared per GitHub App installation (installation ID), matching GitHub's per-installation quota buckets
 - Memory overhead is minimal
 - Automatic token refresh on expiration
 

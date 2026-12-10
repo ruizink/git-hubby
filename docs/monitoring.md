@@ -26,8 +26,8 @@ work queues, process), git-hubby exposes:
 | `git_hubby_github_rate_limit_stall_until_timestamp_seconds` | `organization`, `category` | Reset time plus grace period as a Unix timestamp when the last observed budget is below the stall threshold; otherwise `0`. |
 
 Rate-limit gauges appear after the first observation and cover primary rate limits only. Their values may be stale;
-use the observation timestamp to check their age. Organizations can share a quota, so their budgets should not be
-summed.
+use the observation timestamp to check their age. Each organization is backed by its own GitHub App installation, so
+its budget is tracked independently.
 
 ## Resource state via kube-state-metrics
 
@@ -122,8 +122,7 @@ Interpretation:
 
 - The primary quota panels show the last observation per organization, category and pod, not a live GitHub query.
   Check "Rate-limit observation age": inactive categories and former leaders may retain old values. An observed
-  reset countdown of zero does not mean the cached quota has refreshed. Do not sum budgets across organizations,
-  which can share a quota.
+  reset countdown of zero does not mean the cached quota has refreshed.
 - The stall threshold panel omits zero thresholds, which mean stalling is disabled for that category. A stall
   countdown of zero means the last observed primary-rate-limit stall deadline is absent or has passed; it does not
   rule out secondary rate limits or other reconciliation delays.

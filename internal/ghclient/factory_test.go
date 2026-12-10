@@ -1,7 +1,14 @@
 package ghclient
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -216,6 +223,82 @@ invalid-base64-data-that-cannot-be-parsed-as-rsa-key
 			_, err := parseGithubPrivateKey(pemData)
 			Expect(err).To(HaveOccurred())
 		})
+	})
+})
+
+var _ = Describe("Primary rate limit state sharing", func() {
+	var (
+		ctx    context.Context
+		rsaKey *rsa.PrivateKey
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		rsaKey, err = rsa.GenerateKey(rand.Reader, 2048)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("keeps limiter state independent per installation of the same App", func() {
+		reset := time.Now().Add(time.Hour).Truncate(time.Second)
+		apiCalls := map[string]int{}
+		oldTransport := http.DefaultTransport
+		http.DefaultTransport = graphQLTestTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/access_tokens") {
+				return graphQLTestResponse(req, http.StatusCreated,
+					fmt.Sprintf(`{"token":"test-token","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))), nil
+			}
+			apiCalls[req.URL.Path]++
+			switch req.URL.Path {
+			case "/orgs/exhausted-org":
+				resp := graphQLTestResponse(req, http.StatusForbidden, `{"message":"API rate limit exceeded"}`)
+				resp.Header.Set("X-RateLimit-Remaining", "0")
+				resp.Header.Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+				resp.Header.Set("X-RateLimit-Resource", "core")
+				return resp, nil
+			case "/orgs/healthy-org":
+				return graphQLTestResponse(req, http.StatusOK, `{"login":"healthy-org"}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected request %s", req.URL.Path)
+			}
+		})
+		DeferCleanup(func() { http.DefaultTransport = oldTransport })
+
+		factory, err := NewGitHubCachingClientFactory(DefaultClientConfig(), nil, "secret", nil)
+		Expect(err).NotTo(HaveOccurred())
+		factory.credentials["secret"] = &AppCredentials{AppID: 123, PrivateKey: rsaKey}
+
+		exhausted, err := factory.GetClient(ctx, "exhausted-org", AppConfig{InstallationID: 111})
+		Expect(err).NotTo(HaveOccurred())
+		healthy, err := factory.GetClient(ctx, "healthy-org", AppConfig{InstallationID: 222})
+		Expect(err).NotTo(HaveOccurred())
+
+		// Installation 111 reports an exhausted primary quota; its limiter learns the reset time.
+		_, err = exhausted.GetOrganization(ctx, "exhausted-org")
+		Expect(err).To(HaveOccurred())
+
+		// Installation 222 has its own quota bucket on GitHub's side and must not inherit the block.
+		org, err := healthy.GetOrganization(ctx, "healthy-org")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(org.GetLogin()).To(Equal("healthy-org"))
+		Expect(apiCalls["/orgs/healthy-org"]).To(Equal(1))
+
+		// Each installation keeps its own limiter state.
+		Expect(factory.rateLimitStates).To(HaveLen(2))
+	})
+
+	It("reuses the shared state for repeated clients of the same installation", func() {
+		factory, err := NewGitHubCachingClientFactory(DefaultClientConfig(), nil, "secret", nil)
+		Expect(err).NotTo(HaveOccurred())
+		creds := &AppCredentials{AppID: 123, PrivateKey: rsaKey}
+
+		factory.buildCoreTransport(creds, 111, "org")
+		state := factory.rateLimitStates[111]
+		Expect(state).NotTo(BeNil())
+
+		factory.buildCoreTransport(creds, 111, "org")
+		Expect(factory.rateLimitStates[111]).To(BeIdenticalTo(state))
+		Expect(factory.rateLimitStates).To(HaveLen(1))
 	})
 })
 
